@@ -1,0 +1,158 @@
+diff --git a/src/model.ts b/src/model.ts
+index 5b45345..e90bf9b 100644
+--- a/src/model.ts
++++ b/src/model.ts
+@@ -146,6 +146,12 @@ export function minutes(a: string | null, b: string | null) {
+   const n = (instantMillis(b) - instantMillis(a)) / 60000;
+   return Number.isFinite(n) && n >= 0 ? n : null;
+ }
++export function liveElapsedMinutes(createdAt: string | null, nowMs: number) {
++  const deltaMs = nowMs - instantMillis(createdAt);
++  // A small server/browser clock difference should read as a fresh arrival.
++  if (!Number.isFinite(deltaMs) || deltaMs < -5000) return null;
++  return Math.max(0, deltaMs) / 60000;
++}
+ export function mean(a: (number | null)[]) {
+   const v = a.filter((n): n is number => n !== null);
+   return v.length ? v.reduce((s, n) => s + n, 0) / v.length : null;
+diff --git a/src/queue-elapsed.test.ts b/src/queue-elapsed.test.ts
+new file mode 100644
+index 0000000..a8dcb5c
+--- /dev/null
++++ b/src/queue-elapsed.test.ts
+@@ -0,0 +1,78 @@
++import { createElement } from "react";
++import { renderToStaticMarkup } from "react-dom/server";
++import { MemoryRouter } from "react-router-dom";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { Requests } from "./requests";
++
++const fixture = vi.hoisted(() => ({
++  previousTick: Date.parse("2026-12-13T20:10:00Z"),
++  created: Date.parse("2026-12-13T20:10:15Z"),
++  now: Date.parse("2026-12-13T20:10:16Z"),
++  createdAt: "2026-12-13T20:10:15Z",
++}));
++
++vi.mock("react", async (importOriginal) => {
++  const actual = await importOriginal<typeof import("react")>();
++  return {
++    ...actual,
++    // SSR sees the same saved minute value an already-open tab would have.
++    useState: (initial: unknown) =>
++      actual.useState(initial === fixture.now ? fixture.previousTick : initial),
++  };
++});
++vi.mock("./api", () => ({ api: vi.fn(), explain: vi.fn(), ApiError: Error }));
++vi.mock("./workspace", () => ({
++  useWork: () => ({
++    items: [{
++      id: 79, status: "NEW", type: "HOUSEKEEPING", message: "Synthetic arrival",
++      createdAt: fixture.createdAt, acceptedAt: null, completedAt: null,
++      rating: null, room: { number: "301" }, hotel: { id: 6, timezone: "Asia/Kolkata" },
++    }],
++    setItems: vi.fn(), refresh: vi.fn(), fresh: "Live",
++  }),
++}));
++vi.mock("./session", () => ({
++  useSession: () => ({ person: { id: 1, accessRole: "SUPERADMIN" } }),
++}));
++
++const renderQueue = () =>
++  renderToStaticMarkup(createElement(MemoryRouter, null, createElement(Requests)));
++
++beforeEach(() => vi.stubGlobal("CSS", { supports: () => false }));
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++  vi.restoreAllMocks();
++  fixture.now = fixture.created + 1000;
++  fixture.createdAt = new Date(fixture.created).toISOString();
++});
++
++describe("live queue timer", () => {
++  it("shows zero for a live arrival even though the old minute tick preceded it", () => {
++    vi.spyOn(Date, "now").mockReturnValue(fixture.now);
++    const queue = renderQueue();
++    expect(queue).toContain("Synthetic arrival");
++    expect(queue).toContain("0 min elapsed");
++    expect(queue).not.toContain("Unavailable elapsed");
++  });
++
++  it("shows real elapsed minutes on the next render", () => {
++    fixture.now = fixture.created + 125_000;
++    vi.spyOn(Date, "now").mockReturnValue(fixture.now);
++    expect(renderQueue()).toContain("2 min elapsed");
++  });
++
++  it("shows zero for minor server/browser clock skew", () => {
++    fixture.now = fixture.created - 2000;
++    vi.spyOn(Date, "now").mockReturnValue(fixture.now);
++    expect(renderQueue()).toContain("0 min elapsed");
++  });
++
++  it("does not invent an elapsed value for an invalid timestamp or major skew", () => {
++    vi.spyOn(Date, "now").mockReturnValue(fixture.now);
++    fixture.createdAt = "2026-12-13T20:10:15";
++    expect(renderQueue()).toContain("Unavailable elapsed");
++    fixture.createdAt = "2026-12-13T20:11:00Z";
++    expect(renderQueue()).toContain("Unavailable elapsed");
++  });
++});
+diff --git a/src/requests.tsx b/src/requests.tsx
+index 199a9e2..9fcd187 100644
+--- a/src/requests.tsx
++++ b/src/requests.tsx
+@@ -19,6 +19,7 @@ import {
+   date,
+   duration,
+   minutes,
++  liveElapsedMinutes,
+   label,
+   statusText,
+   writeWork,
+@@ -194,7 +195,9 @@ export function Requests({ overview = false }: { overview?: boolean }) {
+     [busyId, setBusyId] = useState<number | null>(null);
+   const actionLock = useRef(false);
+   const busy = busyId !== null;
+-  const [now, setNow] = useState(Date.now());
++  const [, refreshClock] = useState(0);
++  // Use the current instant on every render, including an arrival between ticks.
++  const now = Date.now();
+   const [visibleIds, setVisibleIds] = useState<number[] | null>(null);
+   useEffect(() => {
+     if (visibleIds === null && items.length)
+@@ -203,7 +206,7 @@ export function Requests({ overview = false }: { overview?: boolean }) {
+   const arrivals =
+     visibleIds === null ? [] : items.filter((r) => !visibleIds.includes(r.id));
+   useEffect(() => {
+-    const t = setInterval(() => setNow(Date.now()), 60000);
++    const t = setInterval(() => refreshClock((tick) => tick + 1), 60000);
+     return () => clearInterval(t);
+   }, []);
+   const r = items.find((r) => r.id === selected);
+@@ -493,7 +496,7 @@ export function Requests({ overview = false }: { overview?: boolean }) {
+                       {multipleHotels &&
+                         `${r.hotel?.name || "Unknown property"} · `}
+                       {r.status === "NEW" || r.status === "ACCEPTED"
+-                        ? `${duration(minutes(r.createdAt, new Date(now).toISOString()))} elapsed`
++                        ? `${duration(liveElapsedMinutes(r.createdAt, now))} elapsed`
+                         : date(r.completedAt || r.createdAt, r.hotel?.timezone)}
+                       {" · "}
+                       {r.assignee?.name || "Unassigned"}
+@@ -608,12 +611,9 @@ export function Requests({ overview = false }: { overview?: boolean }) {
+                   </dt>
+                   <dd>
+                     {duration(
+-                      minutes(
+-                        r.createdAt,
+-                        r.status === "COMPLETED"
+-                          ? r.completedAt
+-                          : new Date(now).toISOString(),
+-                      ),
++                      r.status === "COMPLETED"
++                        ? minutes(r.createdAt, r.completedAt)
++                        : liveElapsedMinutes(r.createdAt, now),
+                     )}
+                   </dd>
+                   {r.rating !== null && (
