@@ -96,7 +96,8 @@ public class HotelGroupController {
                 hotel.getName(),
                 hotel.getCode(),
                 hotel.getCity(),
-                hotel.getCountry()
+                hotel.getCountry(),
+                    hotel.getTimezone()
         );
     }
 

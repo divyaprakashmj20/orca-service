@@ -15,5 +15,6 @@ public class HotelDto {
     private String code;
     private String city;
     private String country;
+    private String timezone;
     private HotelGroupSummaryDto hotelGroup;
 }

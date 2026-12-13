@@ -199,7 +199,7 @@ public class RequestController {
         request.setType(input.getType());
         request.setMessage(input.getMessage() == null ? null : input.getMessage().trim());
         request.setStatus(com.lytspeed.orka.entity.enums.RequestStatus.NEW);
-        request.setCreatedAt(LocalDateTime.now());
+        request.setCreatedAt(requestWriterNow());
         request.setAcceptedAt(null);
         request.setCompletedAt(null);
         request.setAssignee(null);
@@ -293,7 +293,7 @@ public class RequestController {
     private void applyWriteRequest(Request request, RequestWriteRequest input) {
         request.setType(input.getType());
         request.setMessage(input.getMessage());
-        RequestTimeline.transition(request, input.getStatus(), LocalDateTime.now());
+        RequestTimeline.transition(request, input.getStatus(), requestWriterNow());
         request.setRating(input.getRating());
         request.setComments(input.getComments());
     }
@@ -307,7 +307,8 @@ public class RequestController {
                     hotel.getName(),
                     hotel.getCode(),
                     hotel.getCity(),
-                    hotel.getCountry()
+                    hotel.getCountry(),
+                    hotel.getTimezone()
             );
         }
 
@@ -341,9 +342,9 @@ public class RequestController {
                 request.getType(),
                 request.getMessage(),
                 request.getStatus(),
-                request.getCreatedAt(),
-                request.getAcceptedAt(),
-                request.getCompletedAt(),
+                writerInstant(request.getCreatedAt()),
+                writerInstant(request.getAcceptedAt()),
+                writerInstant(request.getCompletedAt()),
                 assigneeDto,
                 request.getRating(),
                 request.getComments()
@@ -376,7 +377,8 @@ public class RequestController {
                     hotel.getName(),
                     null,
                     hotel.getCity(),
-                    hotel.getCountry()
+                    hotel.getCountry(),
+                    hotel.getTimezone()
             );
         }
 
@@ -393,6 +395,16 @@ public class RequestController {
                 roomDto,
                 Arrays.asList(com.lytspeed.orka.entity.enums.RequestType.values())
         );
+    }
+
+    // PostgreSQL stores timestamp values at microsecond precision. Normalize before returning them. 
+    private LocalDateTime requestWriterNow() {
+        return LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    }
+
+    // Storage still follows the existing JVM writer clock; the hotel zone is never used to decode it.
+    private java.time.Instant writerInstant(LocalDateTime timestamp) {
+        return com.lytspeed.orka.service.PropertyTime.legacyWriterInstant(timestamp, java.time.ZoneId.systemDefault());
     }
 
     private Optional<GuestSession> findGuestSession(Room room, String sessionToken) {

@@ -7,6 +7,7 @@ import com.lytspeed.orka.entity.Hotel;
 import com.lytspeed.orka.entity.HotelGroup;
 import com.lytspeed.orka.repository.HotelGroupRepository;
 import com.lytspeed.orka.repository.HotelRepository;
+import com.lytspeed.orka.service.PropertyTime;
 import com.lytspeed.orka.security.AccessScopeService;
 import com.lytspeed.orka.security.AuthenticatedAppUserService;
 import org.springframework.http.ResponseEntity;
@@ -49,6 +50,12 @@ public class HotelController {
                 .collect(Collectors.toList());
     }
 
+    @GetMapping("/timezone-options")
+    public PropertyTime.Options timezoneOptions() {
+        authenticatedAppUserService.requireCurrentUser();
+        return PropertyTime.options();
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<HotelDto> getById(@PathVariable Long id) {
         AppUser actor = authenticatedAppUserService.requireCurrentUser();
@@ -66,6 +73,10 @@ public class HotelController {
         if (group.isEmpty() || !accessScopeService.canManageHotelGroup(actor, group.get())) {
             return ResponseEntity.badRequest().build();
         }
+        String country = PropertyTime.countryCode(hotel.getCountry());
+        if (country == null) throw locationError("Choose the hotel country.");
+        hotel.setCountry(country);
+        hotel.setTimezone(resolveTimezone(country, hotel.getTimezone(), null, true));
         hotel.setHotelGroup(group.get());
         hotel.setCode(resolveOrGenerateCode(hotel.getCode(), hotel.getName()));
         return ResponseEntity.ok(toDto(hotelRepository.save(hotel)));
@@ -80,7 +91,14 @@ public class HotelController {
                     existing.setName(input.getName());
                     existing.setCode(resolveOrGenerateCode(input.getCode(), input.getName()));
                     existing.setCity(input.getCity());
-                    existing.setCountry(input.getCountry());
+                    var country = PropertyTime.countryCode(input.getCountry());
+                    if (input.getCountry() != null && !input.getCountry().isBlank()) {
+                        if (country != null) existing.setCountry(country);
+                        else if (!input.getCountry().equals(existing.getCountry())) throw locationError("Choose the hotel country.");
+                    }
+                    if (input.getTimezone() != null && !input.getTimezone().isBlank()) {
+                        existing.setTimezone(resolveTimezone(existing.getCountry(), input.getTimezone(), existing.getTimezone(), true));
+                    }
                     Optional<HotelGroup> group = resolveGroup(input.getHotelGroup());
                     if (group.isPresent() && accessScopeService.canManageHotelGroup(actor, group.get())) {
                         existing.setHotelGroup(group.get());
@@ -124,8 +142,23 @@ public class HotelController {
                 hotel.getCode(),
                 hotel.getCity(),
                 hotel.getCountry(),
+                hotel.getTimezone(),
                 groupDto
         );
+    }
+
+    private String resolveTimezone(String country, String override, String existing, boolean required) {
+        try {
+            var zone = PropertyTime.nextTimezone(country, override, existing);
+            if (required && zone == null) throw locationError("Confirm the hotel's timezone for this country.");
+            return zone;
+        } catch (IllegalArgumentException e) {
+            throw locationError(e.getMessage());
+        }
+    }
+
+    private org.springframework.web.server.ResponseStatusException locationError(String message) {
+        return new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, message);
     }
 
     private String resolveOrGenerateCode(String requestedCode, String hotelName) {

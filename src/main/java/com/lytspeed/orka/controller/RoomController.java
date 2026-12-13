@@ -118,7 +118,8 @@ public class RoomController {
                     hotel.getName(),
                     hotel.getCode(),
                     hotel.getCity(),
-                    hotel.getCountry()
+                    hotel.getCountry(),
+                    hotel.getTimezone()
             );
         }
         return new RoomDto(

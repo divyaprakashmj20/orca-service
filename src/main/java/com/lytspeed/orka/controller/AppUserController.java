@@ -528,7 +528,8 @@ public class AppUserController {
                     hotel.getName(),
                     hotel.getCode(),
                     hotel.getCity(),
-                    hotel.getCountry()
+                    hotel.getCountry(),
+                    hotel.getTimezone()
             );
         }
 
@@ -560,7 +561,8 @@ public class AppUserController {
                     hotel.getName(),
                     hotel.getCode(),
                     hotel.getCity(),
-                    hotel.getCountry()
+                    hotel.getCountry(),
+                    hotel.getTimezone()
             );
         }
 

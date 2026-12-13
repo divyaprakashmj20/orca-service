@@ -5,6 +5,7 @@ import com.lytspeed.orka.repository.*;
 import com.lytspeed.orka.security.*;
 import com.lytspeed.orka.config.OrkaGuestProperties;
 import com.lytspeed.orka.service.WorkNotificationEvents;
+import com.lytspeed.orka.service.PropertyTime;
 import org.springframework.context.ApplicationEventPublisher;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -46,9 +47,9 @@ public class FoodController {
   @Size(max=500) String notes,@Size(min=1,max=30) List<@NotNull @Valid Selection> lines,String currency,Long version) {}
  public record Change(@NotNull Long version,@NotBlank String status,@Size(max=500) String reason,Boolean paid) {}
  public record ItemView(Long id,Long version,String name,String category,String description,BigDecimal price,boolean available) {}
- public record OrderView(Long id,Long version,Long hotelId,String hotelName,String roomNumber,String currency,String status,
+ public record OrderView(Long id,Long version,Long hotelId,String hotelName,String roomNumber,String currency,String status,String timezone,
   boolean paid,Instant createdAt,Instant updatedAt,Instant cancelUntil,String reason,String notes,BigDecimal total,List<FoodOrder.Line> lines) {}
- public record MenuView(FoodSettings settings,boolean open,boolean busy,List<ItemView> items) {}
+ public record MenuView(FoodSettings settings,boolean open,boolean busy,List<ItemView> items,String timezone,boolean usesPropertyTimezone) {}
  public record GuestView(MenuView menu,List<OrderView> orders) {}
  private ResponseStatusException fail(HttpStatus s,String m){return new ResponseStatusException(s,m);}
  @ExceptionHandler(ResponseStatusException.class)
@@ -65,53 +66,66 @@ public class FoodController {
  // Lock the parent even before settings exist, serializing setup, menu edits and submissions.
  private FoodSettings lockedSettings(Hotel h){
   em.lock(h,LockModeType.PESSIMISTIC_WRITE);
-  return settings.findById(h.getId()).orElseGet(()->{var s=new FoodSettings();s.setHotelId(h.getId());return settings.saveAndFlush(s);});
+  return settings.findById(h.getId()).orElseGet(()->{var s=new FoodSettings();s.setHotelId(h.getId());if(h.getTimezone()!=null)s.setTimezone(h.getTimezone());return settings.saveAndFlush(s);});
  }
- private FoodSettings readSettings(Hotel h){return settings.findById(h.getId()).orElseGet(()->{var s=new FoodSettings();s.setHotelId(h.getId());return s;});}
+ private FoodSettings readSettings(Hotel h){return settings.findById(h.getId()).orElseGet(()->{var s=new FoodSettings();s.setHotelId(h.getId());if(h.getTimezone()!=null)s.setTimezone(h.getTimezone());return s;});}
  public static boolean isOpen(FoodSettings s,Instant now){
+  return isOpen(s,now,ZoneId.of(s.getTimezone()));
+ }
+ public static boolean isOpen(FoodSettings s,Instant now,ZoneId zone){
   if(!s.isEnabled()||s.isPaused())return false;
   if(s.getClosedUntil()!=null&&now.isBefore(s.getClosedUntil()))return false;
   if(Boolean.FALSE.equals(s.getAutomaticOpening())&&(s.getManualOpenUntil()==null||!now.isBefore(s.getManualOpenUntil())))return false;
-  return withinHours(s,now);
+  return withinHours(s,now,zone);
  }
  public static boolean withinHours(FoodSettings s,Instant now){
-  var t=now.atZone(ZoneId.of(s.getTimezone())).toLocalTime();
+  return withinHours(s,now,ZoneId.of(s.getTimezone()));
+ }
+ public static boolean withinHours(FoodSettings s,Instant now,ZoneId zone){
+  var t=now.atZone(zone).toLocalTime();
   var start=LocalTime.parse(s.getOpens());var end=LocalTime.parse(s.getCloses());
   return start.isBefore(end)?!t.isBefore(start)&&t.isBefore(end):!t.isBefore(start)||t.isBefore(end);
  }
  public static Instant nextBoundary(FoodSettings s,String time,Instant now){
-  var local=now.atZone(ZoneId.of(s.getTimezone()));
+  return nextBoundary(time,now,ZoneId.of(s.getTimezone()));
+ }
+ private static Instant nextBoundary(String time,Instant now,ZoneId zone){
+  var local=now.atZone(zone);
   var boundary=local.toLocalDate().atTime(LocalTime.parse(time)).atZone(local.getZone());
   if(!boundary.toInstant().isAfter(now))boundary=local.toLocalDate().plusDays(1).atTime(LocalTime.parse(time)).atZone(local.getZone());
   return boundary.toInstant();
  }
  public record Availability(@NotNull Long version,boolean open) {}
  @PostMapping("/hotels/{id}/availability") public FoodSettings availability(@PathVariable Long id,@Valid @RequestBody Availability input){
-  var s=lockedSettings(hotel(id,true));version(s.getVersion(),input.version());var now=Instant.now();
+  var h=hotel(id,true);var s=lockedSettings(h);version(s.getVersion(),input.version());var now=Instant.now();
+  var zone=PropertyTime.foodZone(h.getTimezone(),s.getTimezone());
   if(s.getAutomaticOpening()==null)s.setAutomaticOpening(s.isEnabled()&&!s.isPaused());
   if(input.open()){
-   if(!withinHours(s,now))throw fail(HttpStatus.CONFLICT,"Outside kitchen hours. Update and save the hours before opening.");
-   s.setEnabled(true);s.setPaused(false);s.setClosedUntil(null);s.setManualOpenUntil(nextBoundary(s,s.getCloses(),now));
-  }else{s.setClosedUntil(nextBoundary(s,s.getOpens(),now));s.setManualOpenUntil(null);}
+   if(!withinHours(s,now,zone))throw fail(HttpStatus.CONFLICT,"Outside kitchen hours. Update and save the hours before opening.");
+   s.setEnabled(true);s.setPaused(false);s.setClosedUntil(null);s.setManualOpenUntil(nextBoundary(s.getCloses(),now,zone));
+  }else{s.setClosedUntil(nextBoundary(s.getOpens(),now,zone));s.setManualOpenUntil(null);}
   return settings.saveAndFlush(s);
  }
  private ItemView itemView(FoodItem i){return new ItemView(i.getId(),i.getVersion(),i.getName(),i.getCategory(),i.getDescription(),i.getPrice(),i.isAvailable());}
- private OrderView view(FoodOrder o){return new OrderView(o.getId(),o.getVersion(),o.getHotel().getId(),o.getHotelName(),o.getRoomNumber(),o.getCurrency(),o.getStatus(),o.isPaid(),o.getCreatedAt(),o.getUpdatedAt(),cancelUntil(o),o.getReason(),o.getNotes(),o.getTotal(),List.copyOf(o.getLines()));}
+ private String orderTimezone(Hotel h){return h.getTimezone()!=null?h.getTimezone():readSettings(h).getTimezone();}
+ private OrderView view(FoodOrder o){return view(o,orderTimezone(o.getHotel()));}
+ private OrderView view(FoodOrder o,String timezone){return new OrderView(o.getId(),o.getVersion(),o.getHotel().getId(),o.getHotelName(),o.getRoomNumber(),o.getCurrency(),o.getStatus(),timezone,o.isPaid(),o.getCreatedAt(),o.getUpdatedAt(),cancelUntil(o),o.getReason(),o.getNotes(),o.getTotal(),List.copyOf(o.getLines()));}
  private Instant cancelUntil(FoodOrder o){return o.getCancelUntil()!=null?o.getCancelUntil():o.getCreatedAt().plusSeconds(300);}
- private MenuView menu(Hotel h){var s=readSettings(h);return new MenuView(s,isOpen(s,Instant.now()),orders.countByHotelIdAndStatusIn(h.getId(),List.of("PLACED","PREPARING"))>=s.getBusyThreshold(),items.findByHotelIdAndArchivedFalseOrderByCategoryAscNameAsc(h.getId()).stream().map(this::itemView).toList());}
+ private MenuView menu(Hotel h){var s=readSettings(h);var zone=PropertyTime.foodZone(h.getTimezone(),s.getTimezone());return new MenuView(s,isOpen(s,Instant.now(),zone),orders.countByHotelIdAndStatusIn(h.getId(),List.of("PLACED","PREPARING"))>=s.getBusyThreshold(),items.findByHotelIdAndArchivedFalseOrderByCategoryAscNameAsc(h.getId()).stream().map(this::itemView).toList(),zone.getId(),h.getTimezone()!=null);}
  @GetMapping("/hotels") public Object hotels(){return scope.filterHotels(users.requireCurrentUser(),hotels.findAll()).stream().map(h->Map.of("id",h.getId(),"name",h.getName())).toList();}
  @GetMapping("/hotels/{id}/menu") public MenuView menu(@PathVariable Long id){return menu(hotel(id,false));}
  @PutMapping("/hotels/{id}/settings") public FoodSettings saveSettings(@PathVariable Long id,@Valid @RequestBody SettingsInput input){
   var h=hotel(id,true);em.lock(h,LockModeType.PESSIMISTIC_WRITE);
   var existing=settings.findById(id);version(existing.map(FoodSettings::getVersion).orElse(null),input.version());
   var s=lockedSettings(h);
-  try{ZoneId.of(input.timezone());Currency c=Currency.getInstance(input.currency());if(c.getDefaultFractionDigits()!=2)throw new IllegalArgumentException();
+  var requestedZone=h.getTimezone()==null?input.timezone():h.getTimezone();
+  try{ZoneId.of(requestedZone);Currency c=Currency.getInstance(input.currency());if(c.getDefaultFractionDigits()!=2)throw new IllegalArgumentException();
    if(!input.opens().matches("\\d{2}:\\d{2}")||!input.closes().matches("\\d{2}:\\d{2}")||LocalTime.parse(input.opens()).equals(LocalTime.parse(input.closes())))throw new IllegalArgumentException();
   }catch(Exception e){throw fail(HttpStatus.BAD_REQUEST,"Use a valid hotel timezone, two-decimal currency and different opening/closing times.");}
-  if(!Objects.equals(s.getAutomaticOpening(),input.automaticOpening())||!s.getTimezone().equals(input.timezone())||!s.getOpens().equals(input.opens())||!s.getCloses().equals(input.closes())){s.setManualOpenUntil(null);s.setClosedUntil(null);}
+  if(!Objects.equals(s.getAutomaticOpening(),input.automaticOpening())||!s.getTimezone().equals(requestedZone)||!s.getOpens().equals(input.opens())||!s.getCloses().equals(input.closes())){s.setManualOpenUntil(null);s.setClosedUntil(null);}
   s.setAutomaticOpening(input.automaticOpening());
   s.setGuestCancellationMinutes(input.guestCancellationMinutes()==null?5:input.guestCancellationMinutes());
-  s.setEnabled(input.enabled());s.setPaused(input.paused());s.setTimezone(input.timezone());s.setOpens(input.opens());s.setCloses(input.closes());s.setCurrency(input.currency());s.setBusyThreshold(input.busyThreshold());
+  s.setEnabled(input.enabled());s.setPaused(input.paused());s.setTimezone(requestedZone);s.setOpens(input.opens());s.setCloses(input.closes());s.setCurrency(input.currency());s.setBusyThreshold(input.busyThreshold());
   return settings.saveAndFlush(s);
  }
  @PostMapping("/hotels/{id}/items") public ItemView addItem(@PathVariable Long id,@Valid @RequestBody ItemInput input){
@@ -122,7 +136,7 @@ public class FoodController {
   if(!i.getHotel().getId().equals(id))throw fail(HttpStatus.NOT_FOUND,"Item not found");version(i.getVersion(),input.version());return saveItem(i,input);
  }
  private ItemView saveItem(FoodItem i,ItemInput input){i.setName(input.name().trim());String category=input.category().trim().replaceAll("\\s+"," ");String canonical=items.findByHotelIdAndArchivedFalseOrderByCategoryAscNameAsc(i.getHotel().getId()).stream().map(FoodItem::getCategory).filter(c->c.equalsIgnoreCase(category)).findFirst().orElse(category);i.setCategory(canonical);i.setDescription(input.description());i.setPrice(input.price());i.setAvailable(input.available());i.setArchived(input.archived());return itemView(items.saveAndFlush(i));}
- @GetMapping("/hotels/{id}/orders") public List<OrderView> list(@PathVariable Long id){hotel(id,false);return orders.findByHotelIdOrderByCreatedAtDesc(id).stream().map(this::view).toList();}
+ @GetMapping("/hotels/{id}/orders") public List<OrderView> list(@PathVariable Long id){var zone=orderTimezone(hotel(id,false));return orders.findByHotelIdOrderByCreatedAtDesc(id).stream().map(o->view(o,zone)).toList();}
  private GuestSession guest(String token,String sessionToken){
   var r=rooms.findByGuestAccessToken(token).orElseThrow(()->fail(HttpStatus.NOT_FOUND,"Room link not found"));
   var s=sessions.findBySessionToken(sessionToken==null?"":sessionToken).orElseThrow(()->fail(HttpStatus.UNAUTHORIZED,"Scan your room QR again"));
@@ -130,13 +144,13 @@ public class FoodController {
   return s;
  }
  @PostMapping("/guest/{token}/view") public GuestView guestView(@PathVariable String token,@Valid @RequestBody GuestInput input){
-  var s=guest(token,input.sessionToken());return new GuestView(menu(s.getRoom().getHotel()),orders.findByGuestSessionIdOrderByCreatedAtDesc(s.getId()).stream().map(this::view).toList());
+  var s=guest(token,input.sessionToken());var m=menu(s.getRoom().getHotel());return new GuestView(m,orders.findByGuestSessionIdOrderByCreatedAtDesc(s.getId()).stream().map(o->view(o,m.timezone())).toList());
  }
  @PostMapping("/guest/{token}/orders") public OrderView place(@PathVariable String token,@Valid @RequestBody GuestInput input){
   var s=guest(token,input.sessionToken());var h=s.getRoom().getHotel();var config=lockedSettings(h);
   if(input.clientKey()==null||!input.clientKey().matches("[a-zA-Z0-9-]{16,80}"))throw fail(HttpStatus.BAD_REQUEST,"Order reference required");
   var prior=orders.findByGuestSessionIdAndClientKey(s.getId(),input.clientKey());if(prior.isPresent())return view(prior.get());
-  if(!isOpen(config,Instant.now()))throw fail(HttpStatus.CONFLICT,"Food ordering is currently closed. Your order was not placed.");
+  if(!isOpen(config,Instant.now(),PropertyTime.foodZone(h.getTimezone(),config.getTimezone())))throw fail(HttpStatus.CONFLICT,"Food ordering is currently closed. Your order was not placed.");
   if(!config.getCurrency().equals(input.currency()))throw fail(HttpStatus.CONFLICT,"Menu currency changed. Refresh and review your order.");
   if(input.lines()==null||input.lines().isEmpty())throw fail(HttpStatus.BAD_REQUEST,"Choose at least one item");
   var o=new FoodOrder();o.setHotel(h);o.setGuestSession(s);o.setClientKey(input.clientKey());o.setHotelName(h.getName());o.setRoomNumber(s.getRoom().getNumber());o.setCurrency(config.getCurrency());o.setNotes(input.notes());

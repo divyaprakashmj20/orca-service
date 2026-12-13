@@ -127,7 +127,8 @@ public class RequestSseService {
                     hotel.getName(),
                     hotel.getCode(),
                     hotel.getCity(),
-                    hotel.getCountry()
+                    hotel.getCountry(),
+                    hotel.getTimezone()
             );
         }
 
@@ -161,9 +162,9 @@ public class RequestSseService {
                 request.getType(),
                 request.getMessage(),
                 request.getStatus(),
-                request.getCreatedAt(),
-                request.getAcceptedAt(),
-                request.getCompletedAt(),
+                PropertyTime.legacyWriterInstant(request.getCreatedAt(), java.time.ZoneId.systemDefault()),
+                PropertyTime.legacyWriterInstant(request.getAcceptedAt(), java.time.ZoneId.systemDefault()),
+                PropertyTime.legacyWriterInstant(request.getCompletedAt(), java.time.ZoneId.systemDefault()),
                 assigneeDto,
                 request.getRating(),
                 request.getComments()

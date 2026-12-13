@@ -7,7 +7,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Getter
 @Setter
@@ -21,9 +21,9 @@ public class RequestDto {
     private RequestType type;
     private String message;
     private RequestStatus status;
-    private LocalDateTime createdAt;
-    private LocalDateTime acceptedAt;
-    private LocalDateTime completedAt;
+    private Instant createdAt;
+    private Instant acceptedAt;
+    private Instant completedAt;
     private AppUserSummaryDto assignee;
     private Integer rating;
     private String comments;

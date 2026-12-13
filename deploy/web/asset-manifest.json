@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-10-19T00:11:15.257Z",
+  "builtAt": "2026-12-13T20:11:48.667Z",
   "files": [
     {
       "path": "dist/assets/dm-sans-latin-ext-wght-normal-BOFOeGcA.woff2",
@@ -17,9 +17,9 @@
       "sha256": "4c95903f788bccd132f1a5d75f4d982c48f77b68b51fe640243c992e1fedb3fb"
     },
     {
-      "path": "dist/assets/index-CO4lSsuN.js",
-      "bytes": 425759,
-      "sha256": "4ed29bdee061f002a7712dde14b19f6cc8e340a4298fc64c4fa388f4c4d84b59"
+      "path": "dist/assets/index-CtVQV_c7.js",
+      "bytes": 428632,
+      "sha256": "a6dd25ce94aa27167d65dbf2311bfb6c14083988f3c07e0c20b4ee1ec1d87f0c"
     },
     {
       "path": "dist/assets/index-DOGOqGry.css",
@@ -37,9 +37,9 @@
       "sha256": "361da9a02c8cf0f1b740f7ad25acd421bbddd60e353c426aa7f3fa0bdfacbd0d"
     },
     {
-      "path": "dist/assets/web-VCfne5Iv.js",
+      "path": "dist/assets/web-DiOZa7uO.js",
       "bytes": 817,
-      "sha256": "9a89eb040ca38101da5bb41f180a19a06a3e159db538fe73bd6b88cc92eac6bb"
+      "sha256": "bdff5360c023729c587d943e1b872a7f18b24ca7b0969707f06b8b6019f8ae33"
     },
     {
       "path": "dist/icons/orka-192.png",
@@ -54,7 +54,7 @@
     {
       "path": "dist/index.html",
       "bytes": 794,
-      "sha256": "a9ec9d91632e27f509a6fb4a720859977ad31650c60ebc6ff41bd5afb8cdafd7"
+      "sha256": "64e7546b309c9df464fbb6fc332c18f81236094be4f6ff2ade04896aec9c595e"
     },
     {
       "path": "dist/manifest.webmanifest",

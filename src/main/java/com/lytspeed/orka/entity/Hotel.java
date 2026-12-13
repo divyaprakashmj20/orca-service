@@ -22,6 +22,7 @@ public class Hotel {
     private String code; // optional unique short code
     private String city;
     private String country;
+    private String timezone;
 
     @ManyToOne(optional = false)
     @JoinColumn(name = "hotel_group_id")
