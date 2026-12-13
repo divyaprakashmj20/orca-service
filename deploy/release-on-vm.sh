@@ -35,7 +35,6 @@ install -m 600 "$staging_root/deploy/release.compose.yaml" "$release_compose"
 cp "$base_compose" "$release_root/base-compose.before.yaml"
 base config --quiet
 compose config --quiet
-base config --format json | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["services"]["orka-service"]["environment"].get("SPRING_JPA_HIBERNATE_DDL_AUTO")=="update", "The current application deployment must support its additive schema updates"'
 sudo docker tag "$service_image" "orka-rollback-service:$rollback_tag"
 sudo docker tag "$ui_image" "orka-rollback-ui:$rollback_tag"
 cat >"$release_root/rollback.compose.yaml" <<EOF
@@ -46,14 +45,44 @@ services:
     image: orka-rollback-ui:$rollback_tag
 EOF
 
-# Confirm a full logical backup before applying additive schema changes.
-base exec -T postgres sh -c 'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' >"$release_root/database.before.dump"
-test -s "$release_root/database.before.dump"
-base exec -T postgres sh -c 'exec pg_restore --list' <"$release_root/database.before.dump" >"$release_root/database.before.contents"
-test -s "$release_root/database.before.contents"
-# Existing registrations stay on the legacy renderer until an updated APK registers.
-base exec -T postgres sh -c 'exec psql --set=ON_ERROR_STOP=1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' <<'SQL'
-ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS notification_renderer_version integer NOT NULL DEFAULT 0;
+# Back up only Orka and prove recovery before pulling or switching images.
+archive="$release_root/orka-public.before.dump"
+scratch="orka-release-restore-$attempt_id"
+scratch_started=0
+remove_scratch() {
+  if [[ $scratch_started == 1 ]]; then sudo docker rm -f "$scratch" >/dev/null; scratch_started=0; fi
+}
+trap remove_scratch EXIT
+base exec -T postgres sh -c 'exec pg_dump --format=custom --schema=public --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' >"$archive"
+test -s "$archive"
+sha256sum "$archive" >"$release_root/orka-public.before.sha256"
+sha256sum --check --status "$release_root/orka-public.before.sha256"
+postgres_image=$(sudo docker inspect --format '{{.Image}}' "$postgres_container")
+[[ "$postgres_image" =~ ^sha256:[a-f0-9]{64}$ ]]
+sudo docker run -d --pull never --name "$scratch" --network none --tmpfs /var/lib/postgresql:rw,exec,nosuid,size=512m \
+  -e PGDATA=/var/lib/postgresql/release-drill -e POSTGRES_HOST_AUTH_METHOD=trust "$postgres_image" >/dev/null
+scratch_started=1
+ready=0
+for attempt in $(seq 1 60); do
+  if sudo docker exec "$scratch" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then ready=1; break; fi
+  sleep 1
+done
+[[ $ready == 1 ]]
+# The scratch database starts empty except for PostgreSQL defaults.
+sudo docker exec "$scratch" psql -X -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -qc 'DROP SCHEMA public'
+sudo docker exec -i "$scratch" pg_restore -h 127.0.0.1 -U postgres -d postgres --exit-on-error --no-owner --no-privileges <"$archive" >"$release_root/restore.out" 2>"$release_root/restore.err"
+sudo docker exec "$scratch" psql -X -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -Atqc \
+  "SELECT (to_regclass('public.hotels') IS NOT NULL AND to_regclass('public.requests') IS NOT NULL)::int" | grep -qx 1
+remove_scratch
+trap - EXIT
+echo "Verified Orka-only backup in an isolated PostgreSQL restore."
+
+# The only permitted schema change; no timezone row updates.
+base exec -T postgres sh -c 'exec psql -X --set=ON_ERROR_STOP=1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' <<'SQL'
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS timezone varchar(255);
+COMMIT;
 SQL
 registry_auth_root="$release_root/.registry-auth"
 registry_logout() {

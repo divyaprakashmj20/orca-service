@@ -1,5 +1,7 @@
 services:
   orka-service:
+    environment:
+      SPRING_JPA_HIBERNATE_DDL_AUTO: validate
     image: ghcr.io/divyaprakashmj20/orka-service:${ORKA_RELEASE_SHA:?Set ORKA_RELEASE_SHA}
   orka-ui:
     image: ghcr.io/divyaprakashmj20/orka-product:${ORKA_RELEASE_SHA:?Set ORKA_RELEASE_SHA}
